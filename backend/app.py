@@ -5,6 +5,7 @@ import subprocess
 import sys
 from flask import Flask, jsonify, request
 from flask_cors import CORS
+from flask_socketio import SocketIO, emit
 import requests
 import time
 import threading
@@ -91,6 +92,9 @@ else:
     cors_origins = [origin.strip() for origin in cors_env.split(',') if origin.strip()]
 
 CORS(app, origins=cors_origins)
+
+# Initialize SocketIO
+socketio = SocketIO(app, cors_allowed_origins=cors_origins, async_mode='threading')
 
 # Dynamic Configuration with Environment Variables and Defaults
 CONFIG = {
@@ -525,9 +529,10 @@ def format_crypto_data(crypto_data):
     return [
         {
             "symbol": coin["symbol"],
-            "current": coin["current_price"],
-            "initial_3min": coin["initial_price_3min"],
-            "gain": coin["price_change_percentage_3min"],
+            "current_price": coin["current_price"],
+            "initial_price_3min": coin["initial_price_3min"],
+            "price_change_percentage_3min": coin["price_change_percentage_3min"],
+            "change_percentage": coin["price_change_percentage_3min"],  # For compatibility
             "interval_minutes": round(coin["actual_interval_minutes"], 1)
         }
         for coin in crypto_data
@@ -538,9 +543,10 @@ def format_crypto_data_1min(crypto_data):
     return [
         {
             "symbol": coin["symbol"],
-            "current": coin["current_price"],
-            "initial_1min": coin["initial_price_1min"],
-            "gain": coin["price_change_percentage_1min"],
+            "current_price": coin["current_price"],
+            "initial_price_1min": coin["initial_price_1min"],
+            "price_change_percentage_1min": coin["price_change_percentage_1min"],
+            "change_percentage": coin["price_change_percentage_1min"],  # For compatibility
             "interval_minutes": round(coin["actual_interval_minutes"], 1)
         }
         for coin in crypto_data
@@ -763,6 +769,101 @@ def analyze_coin_potential(symbol, chart_data):
         return {"score": 0, "signals": []}
 
 # =============================================================================
+# WEBSOCKET HANDLERS
+# =============================================================================
+
+# Global variables to store latest data for WebSocket
+latest_data = {
+    'banner_top': None,
+    'banner_bottom': None,
+    'gainers_table': None,
+    'losers_table': None,
+    'gainers_table_1min': None,
+    'tables_3min': None
+}
+
+@socketio.on('connect')
+def handle_connect():
+    """Handle client connection"""
+    logging.info('Client connected to WebSocket')
+    # Send latest data immediately on connection
+    if latest_data['banner_top']:
+        emit('banner_top_data', latest_data['banner_top'])
+    if latest_data['banner_bottom']:
+        emit('banner_bottom_data', latest_data['banner_bottom'])
+    if latest_data['gainers_table']:
+        emit('gainers_table_data', latest_data['gainers_table'])
+    if latest_data['losers_table']:
+        emit('losers_table_data', latest_data['losers_table'])
+    if latest_data['gainers_table_1min']:
+        emit('gainers_table_1min_data', latest_data['gainers_table_1min'])
+    if latest_data['tables_3min']:
+        emit('tables_3min_data', latest_data['tables_3min'])
+
+@socketio.on('disconnect')
+def handle_disconnect():
+    """Handle client disconnection"""
+    logging.info('Client disconnected from WebSocket')
+
+def background_crypto_updates():
+    """Background task to fetch and emit crypto data via WebSocket"""
+    while True:
+        try:
+            # Fetch all data types
+            crypto_data = get_crypto_data()
+            crypto_data_1min = get_crypto_data_1min()
+            
+            if crypto_data:
+                # Update banner data
+                banner_data = format_banner_data(crypto_data)
+                latest_data['banner_top'] = banner_data
+                latest_data['banner_bottom'] = banner_data
+                socketio.emit('banner_top_data', banner_data)
+                socketio.emit('banner_bottom_data', banner_data)
+                
+                # Update 3-minute table data
+                formatted_data = format_crypto_data(crypto_data)
+                gainers = [coin for coin in formatted_data if coin['change_percentage'] > 0][:10]
+                losers = [coin for coin in formatted_data if coin['change_percentage'] < 0][:10]
+                
+                latest_data['gainers_table'] = gainers
+                latest_data['losers_table'] = losers
+                latest_data['tables_3min'] = {
+                    'gainers': gainers,
+                    'losers': losers,
+                    'top_gainers': gainers[:5],
+                    'top_losers': losers[:5]
+                }
+                
+                socketio.emit('gainers_table_data', gainers)
+                socketio.emit('losers_table_data', losers)
+                socketio.emit('tables_3min_data', latest_data['tables_3min'])
+                
+            if crypto_data_1min:
+                # Update 1-minute table data  
+                formatted_data_1min = format_crypto_data_1min(crypto_data_1min)
+                gainers_1min = [coin for coin in formatted_data_1min if coin['change_percentage'] > 0][:10]
+                
+                latest_data['gainers_table_1min'] = gainers_1min
+                socketio.emit('gainers_table_1min_data', gainers_1min)
+                
+            logging.info("WebSocket data updated and emitted")
+            
+        except Exception as e:
+            logging.error(f"Error in background crypto updates: {e}")
+        
+        # Wait 5 seconds before next update (faster than original 30s polling)
+        time.sleep(5)
+
+# Start background task
+def start_background_task():
+    """Start the background task for WebSocket updates"""
+    background_thread = threading.Thread(target=background_crypto_updates)
+    background_thread.daemon = True
+    background_thread.start()
+    logging.info("Background WebSocket task started")
+
+# =============================================================================
 # API ROUTES
 # =============================================================================
 
@@ -961,12 +1062,12 @@ def get_gainers_table():
             gainers_table_data.append({
                 "rank": i + 1,
                 "symbol": coin["symbol"],
-                "current_price": coin["current"],  # Use correct field name
-                "price_change_percentage_3min": coin["gain"],  # Use correct field name
-                "initial_price_3min": coin["initial_3min"],  # Use correct field name
+                "current_price": coin["current_price"],  # Use correct field name
+                "price_change_percentage_3min": coin["price_change_percentage_3min"],  # Use correct field name
+                "initial_price_3min": coin["initial_price_3min"],  # Use correct field name
                 "actual_interval_minutes": coin.get("interval_minutes", 3),  # Use correct field name
-                "momentum": "strong" if coin["gain"] > 5 else "moderate",
-                "alert_level": "high" if coin["gain"] > 10 else "normal"
+                "momentum": "strong" if coin["price_change_percentage_3min"] > 5 else "moderate",
+                "alert_level": "high" if coin["price_change_percentage_3min"] > 10 else "normal"
             })
         
         return jsonify({
@@ -998,12 +1099,12 @@ def get_losers_table():
             losers_table_data.append({
                 "rank": i + 1,
                 "symbol": coin["symbol"],
-                "current_price": coin["current"],  # Use correct field name
-                "price_change_percentage_3min": coin["gain"],  # Use correct field name (negative for losers)
-                "initial_price_3min": coin["initial_3min"],  # Use correct field name
+                "current_price": coin["current_price"],  # Use correct field name
+                "price_change_percentage_3min": coin["price_change_percentage_3min"],  # Use correct field name (negative for losers)
+                "initial_price_3min": coin["initial_price_3min"],  # Use correct field name
                 "actual_interval_minutes": coin.get("interval_minutes", 3),  # Use correct field name
-                "momentum": "strong" if coin["gain"] < -5 else "moderate",
-                "alert_level": "high" if coin["gain"] < -10 else "normal"
+                "momentum": "strong" if coin["price_change_percentage_3min"] < -5 else "moderate",
+                "alert_level": "high" if coin["price_change_percentage_3min"] < -10 else "normal"
             })
         
         return jsonify({
@@ -1036,12 +1137,12 @@ def get_top_movers_bar():
         for coin in top_movers_3min[:15]:  # Perfect amount for horizontal scroll
             top_movers_data.append({
                 "symbol": coin["symbol"],
-                "current_price": coin["current"],
-                "price_change_3min": coin["gain"],  # 3-minute change
-                "initial_price_3min": coin["initial_3min"],
+                "current_price": coin["current_price"],
+                "price_change_3min": coin["price_change_percentage_3min"],  # 3-minute change
+                "initial_price_3min": coin["initial_price_3min"],
                 "interval_minutes": coin.get("interval_minutes", 3),
-                "bar_color": "green" if coin["gain"] > 0 else "red",
-                "momentum": "strong" if abs(coin["gain"]) > 5 else "moderate"
+                "bar_color": "green" if coin["price_change_percentage_3min"] > 0 else "red",
+                "momentum": "strong" if abs(coin["price_change_percentage_3min"]) > 5 else "moderate"
             })
         
         return jsonify({
@@ -1115,12 +1216,12 @@ def get_gainers_table_1min():
             gainers_table_data.append({
                 "rank": i + 1,
                 "symbol": coin["symbol"],
-                "current_price": coin["current"],
-                "price_change_percentage_1min": coin["gain"],
-                "initial_price_1min": coin["initial_1min"],
+                "current_price": coin["current_price"],
+                "price_change_percentage_1min": coin["price_change_percentage_1min"],
+                "initial_price_1min": coin["initial_price_1min"],
                 "actual_interval_minutes": coin.get("interval_minutes", 1),
-                "momentum": "strong" if coin["gain"] > 5 else "moderate",
-                "alert_level": "high" if coin["gain"] > 10 else "normal"
+                "momentum": "strong" if coin["price_change_percentage_1min"] > 5 else "moderate",
+                "alert_level": "high" if coin["price_change_percentage_1min"] > 10 else "normal"
             })
         
         return jsonify({
@@ -1510,18 +1611,16 @@ if __name__ == '__main__':
     
     logging.info("Starting CBMo4ers Crypto Dashboard Backend...")
     
-    # Start background thread for periodic updates
-    background_thread = threading.Thread(target=background_crypto_updates)
-    background_thread.daemon = True
-    background_thread.start()
+    # Start background task for WebSocket updates
+    start_background_task()
     
     logging.info("Background update thread started")
     logging.info(f"Server starting on http://{CONFIG['HOST']}:{CONFIG['PORT']}")
     
     try:
-        app.run(debug=CONFIG['DEBUG'], 
-                host=CONFIG['HOST'], 
-                port=CONFIG['PORT'])
+        socketio.run(app, debug=CONFIG['DEBUG'], 
+                    host=CONFIG['HOST'], 
+                    port=CONFIG['PORT'])
     except OSError as e:
         if "Address already in use" in str(e):
             logging.error(f"Port {CONFIG['PORT']} is in use. Try:")

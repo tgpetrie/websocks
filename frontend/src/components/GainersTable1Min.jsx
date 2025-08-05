@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useWebSocket } from '../context/WebSocketContext.jsx';
 import { API_ENDPOINTS, fetchData, getWatchlist, addToWatchlist, removeFromWatchlist } from '../api.js';
 import { formatPrice, formatPercentage } from '../utils/formatters.js';
 import StarIcon from './StarIcon';
@@ -43,6 +44,7 @@ const GainersTable1Min = ({ refreshTrigger, onWatchlistChange, topWatchlist }) =
       document.head.appendChild(style);
     }
   }, []);
+  
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -51,6 +53,9 @@ const GainersTable1Min = ({ refreshTrigger, onWatchlistChange, topWatchlist }) =
   const [popStar, setPopStar] = useState(null); // symbol for pop animation
   const [addedBadge, setAddedBadge] = useState(null); // symbol for 'Added!' badge
   const [showAll, setShowAll] = useState(false); // expand/collapse for gainers list
+  
+  // WebSocket data
+  const { gainersTable1MinData, isConnected } = useWebSocket();
 
   // Return a purple dot style for strong signals only, else empty
   const getDotStyle = (change) => {
@@ -67,6 +72,27 @@ const GainersTable1Min = ({ refreshTrigger, onWatchlistChange, topWatchlist }) =
 
   useEffect(() => {
     let isMounted = true;
+    
+    // Use WebSocket data if available, otherwise fall back to API
+    if (gainersTable1MinData && Array.isArray(gainersTable1MinData)) {
+      const sorted = gainersTable1MinData
+        .sort((a, b) => (b.price_change_percentage_1min || 0) - (a.price_change_percentage_1min || 0))
+        .slice(0, 10)
+        .map((item, index) => ({
+          rank: item.rank || (index + 1),
+          symbol: item.symbol?.replace('-USD', '') || 'N/A',
+          price: item.current_price || 0,
+          change: item.price_change_percentage_1min || 0
+        }));
+      if (isMounted) {
+        setData(sorted);
+        setLoading(false);
+        setError(null);
+      }
+      return;
+    }
+
+    // Fallback to API when WebSocket data is not available
     const fetchGainersData = async () => {
       try {
         const response = await fetchData(API_ENDPOINTS.gainersTable1Min);
@@ -121,10 +147,16 @@ const GainersTable1Min = ({ refreshTrigger, onWatchlistChange, topWatchlist }) =
         }
       }
     };
-    fetchGainersData();
-    const interval = setInterval(fetchGainersData, 30000);
-    return () => { isMounted = false; clearInterval(interval); };
-  }, [refreshTrigger]);
+    
+    // Only fetch API data if WebSocket is not connected or no WebSocket data
+    if (!isConnected || !gainersTable1MinData) {
+      fetchGainersData();
+      const interval = setInterval(fetchGainersData, 30000);
+      return () => { isMounted = false; clearInterval(interval); };
+    }
+    
+    return () => { isMounted = false; };
+  }, [refreshTrigger, gainersTable1MinData, isConnected]);
 
   // Always sync local watchlist to topWatchlist if provided
   useEffect(() => {

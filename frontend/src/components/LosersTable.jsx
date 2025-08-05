@@ -1,9 +1,19 @@
 import React, { useEffect, useState } from 'react';
+import { useWebSocket } from '../context/WebSocketContext.jsx';
 import { API_ENDPOINTS, fetchData, getWatchlist, addToWatchlist, removeFromWatchlist } from '../api.js';
 import { formatPrice, formatPercentage } from '../utils/formatters.js';
 import StarIcon from './StarIcon';
 
 const LosersTable = ({ refreshTrigger }) => {
+  const [data, setData] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [watchlist, setWatchlist] = useState([]);
+  const [popStar, setPopStar] = useState(null); // symbol for pop animation
+  const [addedBadge, setAddedBadge] = useState(null); // symbol for 'Added!' badge
+  
+  // WebSocket data
+  const { losersTableData, isConnected } = useWebSocket();
   // Inject animation styles for pop/fade effects
   useEffect(() => {
     if (typeof window !== 'undefined' && !document.getElementById('losers-table-animations')) {
@@ -32,12 +42,6 @@ const LosersTable = ({ refreshTrigger }) => {
       document.head.appendChild(style);
     }
   }, []);
-  const [data, setData] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const [watchlist, setWatchlist] = useState([]);
-  const [popStar, setPopStar] = useState(null); // symbol for pop animation
-  const [addedBadge, setAddedBadge] = useState(null); // symbol for 'Added!' badge
 
   const getDotStyle = (badge) => {
     if (badge === 'STRONG HIGH') {
@@ -58,6 +62,25 @@ const LosersTable = ({ refreshTrigger }) => {
 
   useEffect(() => {
     let isMounted = true;
+    
+    // Use WebSocket data if available, otherwise fall back to API
+    if (losersTableData && Array.isArray(losersTableData)) {
+      const losersWithRanks = losersTableData.map((item, index) => ({
+        rank: item.rank || (index + 1),
+        symbol: item.symbol?.replace('-USD', '') || 'N/A',
+        price: item.current_price || 0,
+        change: item.price_change_percentage_3min || 0,
+        badge: getBadgeText(Math.abs(item.price_change_percentage_3min || 0))
+      }));
+      if (isMounted) {
+        setData(losersWithRanks.slice(0, 7));
+        setLoading(false);
+        setError(null);
+      }
+      return;
+    }
+
+    // Fallback to API when WebSocket data is not available
     const fetchLosersData = async () => {
       try {
         const response = await fetchData(API_ENDPOINTS.losersTable);
@@ -108,10 +131,16 @@ const LosersTable = ({ refreshTrigger }) => {
         }
       }
     };
-    fetchLosersData();
-    const interval = setInterval(fetchLosersData, 30000);
-    return () => { isMounted = false; clearInterval(interval); };
-  }, [refreshTrigger]);
+    
+    // Only fetch API data if WebSocket is not connected or no WebSocket data
+    if (!isConnected || !losersTableData) {
+      fetchLosersData();
+      const interval = setInterval(fetchLosersData, 30000);
+      return () => { isMounted = false; clearInterval(interval); };
+    }
+    
+    return () => { isMounted = false; };
+  }, [refreshTrigger, losersTableData, isConnected]);
 
   useEffect(() => {
     async function fetchWatchlist() {

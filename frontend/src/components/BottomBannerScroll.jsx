@@ -1,11 +1,30 @@
 import React, { useEffect, useState } from 'react';
+import { useWebSocket } from '../context/WebSocketContext.jsx';
 import { API_ENDPOINTS, fetchData } from '../api.js';
 
 const BottomBannerScroll = ({ refreshTrigger }) => {
   const [data, setData] = useState([]);
+  const { bannerBottomData, isConnected } = useWebSocket();
 
   useEffect(() => {
     let isMounted = true;
+
+    // Use WebSocket data if available, otherwise fall back to API
+    if (bannerBottomData && bannerBottomData.data && Array.isArray(bannerBottomData.data)) {
+      const dataWithRanks = bannerBottomData.data.map((item, index) => ({
+        rank: index + 1,
+        symbol: item.symbol?.replace('-USD', '') || 'N/A',
+        price: item.current_price || 0,
+        volume_change: item.price_change_1h || 0,
+        volume_24h: item.volume_24h || 0,
+        badge: getBadgeStyle(item.volume_24h || 0)
+      }));
+      if (isMounted) {
+        setData(dataWithRanks.slice(0, 20));
+      }
+      return;
+    }
+
     const fetchBottomBannerData = async () => {
       try {
         const response = await fetchData(API_ENDPOINTS.bottomBanner);
@@ -19,7 +38,6 @@ const BottomBannerScroll = ({ refreshTrigger }) => {
             badge: getBadgeStyle(item.volume_24h || 0)
           }));
           if (isMounted) {
-            // Update data with real live data
             setData(dataWithRanks.slice(0, 20));
           }
         } else if (isMounted && data.length === 0) {
@@ -48,10 +66,13 @@ const BottomBannerScroll = ({ refreshTrigger }) => {
       }
     };
     
-    // Fetch data immediately
-    fetchBottomBannerData();
+    // Only fetch API data if WebSocket is not connected or no WebSocket data
+    if (!isConnected || !bannerBottomData) {
+      fetchBottomBannerData();
+    }
+    
     return () => { isMounted = false; };
-  }, [refreshTrigger]);
+  }, [refreshTrigger, bannerBottomData, isConnected]);
 
   const getBadgeStyle = (volume) => {
     if (volume >= 10000000) return 'HIGH VOL';
